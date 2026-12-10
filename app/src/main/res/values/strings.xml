@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Vision Skeleton</string>
+    <string name="mode_outlines">Contorni</string>
+    <string name="mode_skeleton">Scheletro</string>
+    <string name="mode_both">Entrambi</string>
+    <string name="switch_camera">Gira</string>
+    <string name="camera_denied">Serve il permesso della fotocamera.</string>
+</resources>
