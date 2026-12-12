@@ -125,7 +125,7 @@ private fun sigmoid(x: Float) = 1f / (1f + exp(-x))
 
 /** Instance segmentation decoder for YOLO-seg style outputs (boxes + classes + 32 mask coefficients). */
 class SegDecoder(
-    private val scoreThreshold: Float = 0.35f,
+    private val scoreThreshold: Float = 0.3f,
     private val iouThreshold: Float = 0.5f,
     private val maxDet: Int = 20,
 ) {
