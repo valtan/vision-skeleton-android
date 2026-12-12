@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.OrientationEventListener
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -37,6 +38,9 @@ class MainActivity : ComponentActivity() {
 
     @Volatile private var mode = Mode.BOTH
     @Volatile private var useFrontCamera = false
+    /** Clockwise turn of the phone from portrait (0, 90, 180, 270). */
+    @Volatile private var deviceRotation = 0
+    private lateinit var orientationListener: OrientationEventListener
 
     // Touched only on the analysis thread.
     private var segModel: TfliteModel? = null
@@ -73,6 +77,15 @@ class MainActivity : ComponentActivity() {
             useFrontCamera = !useFrontCamera
             overlay.clear()
             startCamera()
+        }
+
+        // The screen stays portrait, so when the phone is turned the camera frame is sideways
+        // to the models. Track the physical orientation and rotate frames upright for them.
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                deviceRotation = ((orientation + 45) / 90 * 90) % 360
+            }
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -126,7 +139,10 @@ class MainActivity : ComponentActivity() {
     private fun analyze(image: ImageProxy) {
         try {
             ensureModels()
-            val frame = uprightBitmap(image)
+            val screenFrame = uprightBitmap(image)
+            val rot = deviceRotation
+            val frame = rotate(screenFrame, rot)
+            val back = FrameRotation(rot, screenFrame.width, screenFrame.height)
             val m = mode
             val t0 = SystemClock.elapsedRealtime()
 
@@ -137,7 +153,7 @@ class MainActivity : ComponentActivity() {
                 val s = SystemClock.elapsedRealtime()
                 val out = model.run(pre.buffer)
                 segMs = SystemClock.elapsedRealtime() - s
-                segDecoder.decode(out, model.inputSize, lb)
+                segDecoder.decode(out, model.inputSize, lb).onEach(back::apply)
             } else emptyList()
 
             var poseMs = 0L
@@ -147,10 +163,10 @@ class MainActivity : ComponentActivity() {
                 val s = SystemClock.elapsedRealtime()
                 val out = model.run(pre.buffer)
                 poseMs = SystemClock.elapsedRealtime() - s
-                poseDecoder.decode(out, model.inputSize, lb)
+                poseDecoder.decode(out, model.inputSize, lb).onEach(back::apply)
             } else emptyList()
 
-            overlay.show(FrameResult(frame.width, frame.height, useFrontCamera, segments, poses))
+            overlay.show(FrameResult(screenFrame.width, screenFrame.height, useFrontCamera, segments, poses, rot))
 
             val now = SystemClock.elapsedRealtime()
             if (lastFrameAt > 0) {
@@ -172,12 +188,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun uprightBitmap(image: ImageProxy): Bitmap {
-        val bmp = image.toBitmap()
-        val rotation = image.imageInfo.rotationDegrees
-        if (rotation == 0) return bmp
-        val m = Matrix().apply { postRotate(rotation.toFloat()) }
+    private fun uprightBitmap(image: ImageProxy): Bitmap =
+        rotate(image.toBitmap(), image.imageInfo.rotationDegrees)
+
+    private fun rotate(bmp: Bitmap, degrees: Int): Bitmap {
+        if (degrees == 0) return bmp
+        val m = Matrix().apply { postRotate(degrees.toFloat()) }
         return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        orientationListener.disable()
     }
 
     override fun onDestroy() {

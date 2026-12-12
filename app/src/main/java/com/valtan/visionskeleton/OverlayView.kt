@@ -18,6 +18,8 @@ class FrameResult(
     val mirrored: Boolean,
     val segments: List<Segment>,
     val poses: List<Pose>,
+    /** How far the phone is turned clockwise from portrait; labels are drawn upright for it. */
+    val deviceRotation: Int = 0,
 )
 
 class OverlayView @JvmOverloads constructor(
@@ -80,11 +82,11 @@ class OverlayView @JvmOverloads constructor(
         offY = (height - r.imageHeight * scale) / 2f
         mirror = r.mirrored
 
-        for (s in r.segments) drawSegment(canvas, s)
+        for (s in r.segments) drawSegment(canvas, s, r.deviceRotation)
         for (p in r.poses) drawSkeleton(canvas, p)
     }
 
-    private fun drawSegment(canvas: Canvas, s: Segment) {
+    private fun drawSegment(canvas: Canvas, s: Segment, rotation: Int) {
         val color = classColor(s.classId)
         if (scratch.size < s.outline.size) scratch = FloatArray(s.outline.size)
         for (i in s.outline.indices step 2) {
@@ -100,15 +102,26 @@ class OverlayView @JvmOverloads constructor(
         canvas.drawLines(scratch, 0, s.outline.size, outlinePaint)
 
         val text = "${labelFor(s.classId)} ${(s.score * 100).toInt()}%"
-        val left = if (mirror) mx(s.box.right) else mx(s.box.left)
-        val top = my(s.box.top)
         val tw = labelText.measureText(text)
         val pad = 4f * density
         labelBg.color = color
+        canvas.save()
+        val left: Float
+        val top: Float
+        if (rotation == 0) {
+            left = if (mirror) mx(s.box.right) else mx(s.box.left)
+            top = my(s.box.top)
+        } else {
+            // Turn the label so it reads upright however the phone is held.
+            left = mx(s.anchorX)
+            top = my(s.anchorY)
+            canvas.rotate(if (mirror) rotation.toFloat() else -rotation.toFloat(), left, top)
+        }
         val rect = RectF(left, top - labelText.textSize - 2 * pad, left + tw + 2 * pad, top)
-        if (rect.top < 0) rect.offset(0f, -rect.top)
+        if (rotation == 0 && rect.top < 0) rect.offset(0f, -rect.top)
         canvas.drawRoundRect(rect, pad, pad, labelBg)
         canvas.drawText(text, rect.left + pad, rect.bottom - pad - labelText.descent(), labelText)
+        canvas.restore()
     }
 
     private fun drawSkeleton(canvas: Canvas, p: Pose) {

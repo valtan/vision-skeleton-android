@@ -68,7 +68,11 @@ private class Predictions(t: Tensor) {
 }
 
 /** One segmented object. [outline] holds line segments (x0,y0,x1,y1,...) in image pixels. */
-class Segment(val classId: Int, val score: Float, val box: RectF, val outline: FloatArray)
+class Segment(val classId: Int, val score: Float, val box: RectF, val outline: FloatArray) {
+    /** Where the label goes: the object's top-left corner as seen upright in the world. */
+    var anchorX = box.left
+    var anchorY = box.top
+}
 
 /** One person. [keypoints] holds x,y,confidence triples in image pixels. */
 class Pose(val score: Float, val box: RectF, val keypoints: FloatArray)
@@ -259,4 +263,50 @@ object MarchingSquares {
 fun classColor(id: Int): Int {
     val hue = (id * 137.508f) % 360f
     return Color.HSVToColor(floatArrayOf(hue, 0.85f, 1f))
+}
+
+/**
+ * Maps points from a frame rotated clockwise by [degrees] (what the models saw, upright
+ * in the world) back to the unrotated frame of size [w] x [h] (what the screen shows).
+ */
+class FrameRotation(private val degrees: Int, private val w: Int, private val h: Int) {
+    fun x(xr: Float, yr: Float): Float = when (degrees) {
+        90 -> yr
+        180 -> w - xr
+        270 -> w - yr
+        else -> xr
+    }
+    fun y(xr: Float, yr: Float): Float = when (degrees) {
+        90 -> h - xr
+        180 -> h - yr
+        270 -> xr
+        else -> yr
+    }
+
+    private fun mapPairs(a: FloatArray, stride: Int) {
+        for (i in 0 until a.size / stride) {
+            val xr = a[i * stride]; val yr = a[i * stride + 1]
+            a[i * stride] = x(xr, yr); a[i * stride + 1] = y(xr, yr)
+        }
+    }
+
+    private fun mapBox(b: RectF) {
+        val x0 = x(b.left, b.top); val y0 = y(b.left, b.top)
+        val x1 = x(b.right, b.bottom); val y1 = y(b.right, b.bottom)
+        b.set(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    }
+
+    fun apply(s: Segment) {
+        if (degrees == 0) return
+        val ax = x(s.box.left, s.box.top); val ay = y(s.box.left, s.box.top)
+        mapPairs(s.outline, 2)
+        mapBox(s.box)
+        s.anchorX = ax; s.anchorY = ay
+    }
+
+    fun apply(p: Pose) {
+        if (degrees == 0) return
+        mapPairs(p.keypoints, 3)
+        mapBox(p.box)
+    }
 }
