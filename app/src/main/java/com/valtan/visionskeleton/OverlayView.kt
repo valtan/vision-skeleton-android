@@ -101,7 +101,7 @@ class OverlayView @JvmOverloads constructor(
         outlinePaint.strokeWidth = 3f * density
         canvas.drawLines(scratch, 0, s.outline.size, outlinePaint)
 
-        val text = "${labelFor(s.classId)} ${(s.score * 100).toInt()}%"
+        val text = "${s.label} ${(s.score * 100).toInt()}%"
         val tw = labelText.measureText(text)
         val pad = 4f * density
         labelBg.color = color

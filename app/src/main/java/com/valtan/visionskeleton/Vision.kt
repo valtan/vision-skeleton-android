@@ -68,7 +68,7 @@ private class Predictions(t: Tensor) {
 }
 
 /** One segmented object. [outline] holds line segments (x0,y0,x1,y1,...) in image pixels. */
-class Segment(val classId: Int, val score: Float, val box: RectF, val outline: FloatArray) {
+class Segment(val classId: Int, val label: String, val score: Float, val box: RectF, val outline: FloatArray) {
     /** Where the label goes: the object's top-left corner as seen upright in the world. */
     var anchorX = box.left
     var anchorY = box.top
@@ -87,12 +87,12 @@ private fun iou(a: RectF, b: RectF): Float {
     return if (union <= 0f) 0f else inter / union
 }
 
-private fun nms(cands: List<Candidate>, iouThreshold: Float, maxDet: Int): List<Candidate> {
+private fun nms(cands: List<Candidate>, iouThreshold: Float, maxDet: Int, classAgnostic: Boolean = false): List<Candidate> {
     val sorted = cands.sortedByDescending { it.score }
     val kept = ArrayList<Candidate>()
     for (c in sorted) {
         if (kept.size >= maxDet) break
-        if (kept.none { it.classId == c.classId && iou(it.box, c.box) > iouThreshold }) kept.add(c)
+        if (kept.none { (classAgnostic || it.classId == c.classId) && iou(it.box, c.box) > iouThreshold }) kept.add(c)
     }
     return kept
 }
@@ -101,15 +101,23 @@ private fun nms(cands: List<Candidate>, iouThreshold: Float, maxDet: Int): List<
  * Collects candidates whose score passes [threshold]. Boxes come out in model-input
  * pixels whether the model emits normalized (0..1) or pixel coordinates.
  */
-private fun collect(p: Predictions, numClasses: Int, inputSize: Int, threshold: Float): Pair<List<Candidate>, Float> {
+private fun collect(
+    p: Predictions, numClasses: Int, inputSize: Int, threshold: Float, compact: Boolean = false,
+): Pair<List<Candidate>, Float> {
     val raw = ArrayList<Candidate>()
     var maxCoord = 0f
     for (i in 0 until p.count) {
         var best = 0f
         var cls = 0
-        for (c in 0 until numClasses) {
-            val s = p[4 + c, i]
-            if (s > best) { best = s; cls = c }
+        if (compact) {
+            // Compact export: channel 4 = best score, channel 5 = its class index.
+            best = p[4, i]
+            cls = p[5, i].toInt()
+        } else {
+            for (c in 0 until numClasses) {
+                val s = p[4 + c, i]
+                if (s > best) { best = s; cls = c }
+            }
         }
         if (best < threshold) continue
         val cx = p[0, i]; val cy = p[1, i]; val w = p[2, i]; val h = p[3, i]
@@ -128,8 +136,10 @@ class SegDecoder(
     private val scoreThreshold: Float = 0.3f,
     private val iouThreshold: Float = 0.5f,
     private val maxDet: Int = 20,
+    /** Large vocabularies have many synonyms, so one box per object regardless of class. */
+    private val classAgnostic: Boolean = false,
 ) {
-    fun decode(outputs: List<Tensor>, inputSize: Int, lb: Letterbox): List<Segment> {
+    fun decode(outputs: List<Tensor>, inputSize: Int, lb: Letterbox, labels: (Int) -> String): List<Segment> {
         val predTensor = outputs.first { it.shape.size == 3 }
         val proto = outputs.first { it.shape.size == 4 }
         val p = Predictions(predTensor)
@@ -139,17 +149,20 @@ class SegDecoder(
         val nm = if (protoCf) proto.shape[1] else proto.shape[3]
         val ph = if (protoCf) proto.shape[2] else proto.shape[1]
         val pw = if (protoCf) proto.shape[3] else proto.shape[2]
-        val numClasses = p.channels - 4 - nm
+        // Compact exports carry [box, score, class, coefs]; standard ones [box, class scores..., coefs].
+        val compact = p.channels == 4 + 2 + nm
+        val numClasses = if (compact) 1 else p.channels - 4 - nm
+        val coefOffset = if (compact) 6 else 4 + numClasses
 
-        val (cands, _) = collect(p, numClasses, inputSize, scoreThreshold)
-        val kept = nms(cands, iouThreshold, maxDet)
+        val (cands, _) = collect(p, numClasses, inputSize, scoreThreshold, compact)
+        val kept = nms(cands, iouThreshold, maxDet, classAgnostic)
 
         val coef = FloatArray(nm)
         val grid = FloatArray(pw * ph)
         val sx = inputSize.toFloat() / pw
         val sy = inputSize.toFloat() / ph
         return kept.map { c ->
-            for (k in 0 until nm) coef[k] = p[4 + numClasses + k, c.index]
+            for (k in 0 until nm) coef[k] = p[coefOffset + k, c.index]
             // Mask region in proto cells, one cell of margin so contours close at the box edge.
             val x0 = max(0, (c.box.left / sx).toInt() - 1)
             val y0 = max(0, (c.box.top / sy).toInt() - 1)
@@ -176,7 +189,7 @@ class SegDecoder(
                 segs[i] = lb.toImageX((segs[i] + 0.5f) * sx)
                 segs[i + 1] = lb.toImageY((segs[i + 1] + 0.5f) * sy)
             }
-            Segment(c.classId, c.score, toImage(c.box, lb), segs)
+            Segment(c.classId, labels(c.classId), c.score, toImage(c.box, lb), segs)
         }
     }
 }

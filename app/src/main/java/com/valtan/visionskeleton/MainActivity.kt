@@ -43,11 +43,19 @@ class MainActivity : ComponentActivity() {
     private lateinit var orientationListener: OrientationEventListener
 
     // Touched only on the analysis thread.
+    /** Which outline model: 80 COCO classes (Italian labels) or YOLOE prompt-free (4585, English). */
+    @Volatile private var largeVocab = true
+    private var cocoModel: TfliteModel? = null
+    private var cocoPre: Preprocessor? = null
+    private var pfModel: TfliteModel? = null
+    private var pfPre: Preprocessor? = null
+    private var pfLabels: List<String> = emptyList()
     private var segModel: TfliteModel? = null
     private var poseModel: TfliteModel? = null
     private var segPre: Preprocessor? = null
     private var posePre: Preprocessor? = null
-    private val segDecoder = SegDecoder()
+    private val cocoDecoder = SegDecoder()
+    private val pfDecoder = SegDecoder(scoreThreshold = 0.25f, classAgnostic = true)
     private val poseDecoder = PoseDecoder()
     private var fps = 0f
     private var lastFrameAt = 0L
@@ -73,6 +81,10 @@ class MainActivity : ComponentActivity() {
         )
         modeButtons.forEach { (m, b) -> b.setOnClickListener { setMode(m) } }
         setMode(Mode.BOTH)
+        val vocabButton = findViewById<Button>(R.id.btnVocab)
+        fun updateVocab() { vocabButton.text = if (largeVocab) "4585" else "80" }
+        updateVocab()
+        vocabButton.setOnClickListener { largeVocab = !largeVocab; updateVocab(); overlay.clear() }
         findViewById<Button>(R.id.btnSwitch).setOnClickListener {
             useFrontCamera = !useFrontCamera
             overlay.clear()
@@ -127,10 +139,17 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun ensureModels() {
-        if (segModel == null) {
-            segModel = TfliteModel(this, "seg.tflite").also { segPre = Preprocessor(it.inputSize, it.channelsFirst) }
+    private fun ensureModels(largeVocab: Boolean) {
+        if (largeVocab && pfModel == null) {
+            status.post { status.text = "Carico il modello da 4585 classi…" }
+            pfLabels = assets.open("seg_pf_labels.txt").bufferedReader().readLines()
+            pfModel = TfliteModel(this, "seg_pf.tflite").also { pfPre = Preprocessor(it.inputSize, it.channelsFirst) }
         }
+        if (!largeVocab && cocoModel == null) {
+            cocoModel = TfliteModel(this, "seg.tflite").also { cocoPre = Preprocessor(it.inputSize, it.channelsFirst) }
+        }
+        segModel = if (largeVocab) pfModel else cocoModel
+        segPre = if (largeVocab) pfPre else cocoPre
         if (poseModel == null) {
             poseModel = TfliteModel(this, "pose.tflite").also { posePre = Preprocessor(it.inputSize, it.channelsFirst) }
         }
@@ -138,7 +157,8 @@ class MainActivity : ComponentActivity() {
 
     private fun analyze(image: ImageProxy) {
         try {
-            ensureModels()
+            val vocab = largeVocab
+            ensureModels(vocab)
             val screenFrame = uprightBitmap(image)
             val rot = deviceRotation
             val frame = rotate(screenFrame, rot)
@@ -153,7 +173,10 @@ class MainActivity : ComponentActivity() {
                 val s = SystemClock.elapsedRealtime()
                 val out = model.run(pre.buffer)
                 segMs = SystemClock.elapsedRealtime() - s
-                segDecoder.decode(out, model.inputSize, lb).onEach(back::apply)
+                val decoder = if (vocab) pfDecoder else cocoDecoder
+                val names = pfLabels
+                val labels: (Int) -> String = if (vocab) { i -> names.getOrElse(i) { "#$i" } } else ::labelFor
+                decoder.decode(out, model.inputSize, lb, labels).onEach(back::apply)
             } else emptyList()
 
             var poseMs = 0L
@@ -176,7 +199,7 @@ class MainActivity : ComponentActivity() {
             lastFrameAt = now
             val text = buildString {
                 append("%.1f fps  ·  %d ms totali\n".format(fps, now - t0))
-                if (m != Mode.SKELETON) append("contorni: ${segModel!!.accelerator} ${segMs} ms  ·  oggetti ${segments.size}\n")
+                if (m != Mode.SKELETON) append("contorni (${if (vocab) 4585 else 80}): ${segModel!!.accelerator} ${segMs} ms  ·  oggetti ${segments.size}\n")
                 if (m != Mode.OUTLINES) append("scheletro: ${poseModel!!.accelerator} ${poseMs} ms  ·  persone ${poses.size}")
             }.trimEnd()
             status.post { status.text = text }
@@ -210,8 +233,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         analysisExecutor.execute {
-            segModel?.close(); poseModel?.close()
-            segModel = null; poseModel = null
+            cocoModel?.close(); pfModel?.close(); poseModel?.close()
+            cocoModel = null; pfModel = null; segModel = null; poseModel = null
         }
         analysisExecutor.shutdown()
     }
